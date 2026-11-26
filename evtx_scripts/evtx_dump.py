@@ -17,6 +17,9 @@
 #   limitations under the License.
 #
 #   Version v0.1.1
+import os
+import sys
+
 import Evtx.Evtx as evtx
 import Evtx.Views as e_views
 
@@ -33,11 +36,20 @@ def main():
         "records in chunk slack space) and print the recovery report as newline-delimited "
         "JSON: one object per line with type 'file', 'chunk', 'event', or 'rejected'.",
     )
+    parser.add_argument(
+        "--query",
+        "-q",
+        type=str,
+        default=None,
+        help="BinXML query expression (e.g. \"System.EventID = 4624\"); non-matching "
+        "records are filtered directly from BinXML and never rendered to XML. "
+        "Combines with --recover-jsonl, where it restricts the 'event' lines.",
+    )
     args = parser.parse_args()
 
     if args.recover_jsonl:
         with evtx.Evtx(args.evtx) as log:
-            report = log.recover_records()
+            report = log.recover_records(query=args.query)
             for line in report.to_jsonl_lines():
                 print(line)
         return
@@ -45,10 +57,22 @@ def main():
     with evtx.Evtx(args.evtx) as log:
         print(e_views.XML_HEADER)
         print("<Events>")
-        for record in log.records():
-            print(record.xml())
+        if args.query is not None:
+            for record in log.filter_records(args.query):
+                print(record.xml())
+        else:
+            for record in log.records():
+                print(record.xml())
         print("</Events>")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BrokenPipeError:
+        # downstream consumer (e.g. `| head`) closed the pipe.
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        os._exit(0)

@@ -125,11 +125,28 @@ class Evtx(object):
         return self._fh.get_record(record_num)
 
     @ensure_contexted
+    def filter_records(self, query):
+        """
+        Yield the records matching a BinXML query.
+
+        Unlike rendering every record to XML and filtering the text,
+        matching is evaluated directly on each record's BinXML fields
+        (see Evtx.Query); records that do not match are never rendered
+        to XML. The records are still streamed one at a time.
+
+        @type query: Evtx.Query.Query or str
+        @rtype generator of Record
+        """
+        from .Query import filter_records as _filter_records
+
+        return _filter_records(self.records(), query)
+
+    @ensure_contexted
     def get_file_header(self):
         return self._fh
 
     @ensure_contexted
-    def recover_records(self):
+    def recover_records(self, query=None):
         """
         Forensically recover records from this EVTX file.
 
@@ -142,6 +159,10 @@ class Evtx(object):
           the standard XML view.
         Candidates that fail validation are reported, not yielded.
 
+        @type query: Evtx.Query.Query or str, optional
+        @param query: when given, only records matching the query are
+          yielded; the full validation and rejection diagnostics are
+          unchanged, and non-matching records are never rendered to XML.
         @rtype RecoveryReport
         @return A RecoveryReport whose iteration yields RecoveredRecord
           objects; rejected candidates and per-chunk diagnostics are
@@ -149,7 +170,26 @@ class Evtx(object):
         """
         from .Recovery import recover_records
 
-        return recover_records(self._buf, self._fh)
+        return recover_records(self._buf, self._fh, query=query)
+
+    @ensure_contexted
+    def iter_recovered_records(self, query=None):
+        """
+        Stream forensically recovered records one at a time.
+
+        Same validation and query semantics as `recover_records`, but
+        records are yielded as found and no RecoveryReport (and no list of
+        events) is accumulated, so a large log can be consumed with
+        bounded memory. Rejection and chunk diagnostics are available
+        through the returned iterator's ``on_rejection``/``on_chunk``
+        callbacks.
+
+        @type query: Evtx.Query.Query or str, optional
+        @rtype Evtx.Recovery._RecoveryIterator (iterable of RecoveredRecord)
+        """
+        from .Recovery import iter_recovered_records
+
+        return iter_recovered_records(self._buf, self._fh, query=query)
 
 
 class FileHeader(Block):

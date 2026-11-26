@@ -42,6 +42,14 @@ $ evtx_dump --recover-jsonl corrupt.evtx > report.jsonl
 
 `evtx_dump` without `--recover-jsonl` is unchanged.
 
+A BinXML query can be applied while recovering
+(`log.recover_records(query=...)` or
+`evtx_dump --recover-jsonl --query ...`): only matching records are
+yielded (and rendered to XML), but every structural and BinXML
+validation check and every rejection diagnostic is unchanged — querying
+few fields never makes a corrupt candidate valid. See
+[binxml_queries.md](binxml_queries.md) for the query language.
+
 ## What corruption is recovered from
 
 All of these are covered by the test suite (`tests/test_recovery.py`),

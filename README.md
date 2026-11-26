@@ -54,6 +54,16 @@ When a log file is damaged, `log.records()` stops a chunk at the first inconsist
 
 The same report is available on the command line as newline-delimited JSON via `evtx_dump --recover-jsonl`. See [docs/forensic_recovery.md](docs/forensic_recovery.md) for the supported corruption types, the validation rules, and the report format.
 
+BinXML queries
+--------------
+Instead of rendering every record to XML and searching the text, records can be filtered directly on their BinXML fields (System child elements and EventData Data values), preserving the native integer, string, and null types:
+
+    with evtx.Evtx("Security.evtx") as log:
+        for record in log.filter_records("System.EventID = 4624 AND EventData.TargetUserName = 'alice'"):
+            print(record.xml())   # XML is rendered only for hits
+
+Queries support field existence, `=`, `!=`, `<`, `<=`, `>`, `>=`, and `AND`/`OR`/`NOT`; the same query narrows forensic recovery via `log.recover_records(query=...)` without weakening any validation. The CLI is `evtx_filter_records --query ...` (with `--recover`, `--jsonl`, and `--show-offset`; the legacy positional EID form still works) and `evtx_dump --query ...`. See [docs/binxml_queries.md](docs/binxml_queries.md) for the expression language and the caching/isolation design.
+
 
 Installation
 ------------
