@@ -29,7 +29,7 @@ from functools import wraps
 import Evtx.Views as e_views
 
 from .Nodes import RootNode, TemplateNode, NameStringNode
-from .BinaryParser import Block, ParseException
+from .BinaryParser import GUARD_STACK, Block, ParseException
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +127,29 @@ class Evtx(object):
     @ensure_contexted
     def get_file_header(self):
         return self._fh
+
+    @ensure_contexted
+    def recover_records(self):
+        """
+        Forensically recover records from this EVTX file.
+
+        Unlike `records()`, which walks the declared record lengths and
+          stops at the first inconsistency, this scans each locatable
+          chunk (record region and slack tail) for record signatures and
+          fully validates each candidate: matching start/end lengths,
+          a BinXML stream that decodes completely and fills the record
+          up to its alignment padding, and a successful render through
+          the standard XML view.
+        Candidates that fail validation are reported, not yielded.
+
+        @rtype RecoveryReport
+        @return A RecoveryReport whose iteration yields RecoveredRecord
+          objects; rejected candidates and per-chunk diagnostics are
+          available on the report as well.
+        """
+        from .Recovery import recover_records
+
+        return recover_records(self._buf, self._fh)
 
 
 class FileHeader(Block):
@@ -358,11 +381,23 @@ class ChunkHeader(Block):
     def _load_strings(self):
         if self._strings is None:
             self._strings = {}
-        for i in range(64):
-            ofs = self.unpack_dword(0x80 + (i * 4))
-            while ofs > 0:
-                string_node = self.add_string(ofs)
-                ofs = string_node.next_offset()
+            try:
+                for i in range(64):
+                    ofs = self.unpack_dword(0x80 + (i * 4))
+                    seen = set()
+                    while ofs > 0:
+                        if ofs in seen:
+                            raise ParseException("cycle in chunk string table at offset {}".format(hex(ofs)))
+                        if ofs >= 0x10000:
+                            raise ParseException("chunk string table offset outside chunk: {}".format(hex(ofs)))
+                        seen.add(ofs)
+                        string_node = self.add_string(ofs)
+                        ofs = string_node.next_offset()
+            except BaseException:
+                # do not leave a partially loaded table behind:
+                # a later lookup must not observe half of the strings.
+                self._strings = None
+                raise
 
     def strings(self):
         """
@@ -383,6 +418,9 @@ class ChunkHeader(Block):
         if self._strings is None:
             self._load_strings()
         string_node = NameStringNode(self._buf, self._offset + offset, self, parent or self)
+        if GUARD_STACK:
+            # forensic recovery: the string must not span the chunk boundary.
+            GUARD_STACK[-1].check_span(self._offset + offset, string_node.length(), "name string")
         self._strings[offset] = string_node
         return string_node
 
@@ -392,19 +430,31 @@ class ChunkHeader(Block):
         """
         if self._templates is None:
             self._templates = {}
-        for i in range(32):
-            ofs = self.unpack_dword(0x180 + (i * 4))
-            while ofs > 0:
-                # unclear why these are found before the offset
-                # this is a direct port from A.S.'s code
-                token = self.unpack_byte(ofs - 10)
-                pointer = self.unpack_dword(ofs - 4)
-                if token != 0x0C or pointer != ofs:
-                    logger.warning("Unexpected token encountered")
-                    ofs = 0
-                    continue
-                template = self.add_template(ofs)
-                ofs = template.next_offset()
+            try:
+                for i in range(32):
+                    ofs = self.unpack_dword(0x180 + (i * 4))
+                    seen = set()
+                    while ofs > 0:
+                        if ofs in seen:
+                            raise ParseException("cycle in chunk template table at offset {}".format(hex(ofs)))
+                        if ofs >= 0x10000:
+                            raise ParseException("chunk template table offset outside chunk: {}".format(hex(ofs)))
+                        seen.add(ofs)
+                        # unclear why these are found before the offset
+                        # this is a direct port from A.S.'s code
+                        token = self.unpack_byte(ofs - 10)
+                        pointer = self.unpack_dword(ofs - 4)
+                        if token != 0x0C or pointer != ofs:
+                            logger.warning("Unexpected token encountered")
+                            ofs = 0
+                            continue
+                        template = self.add_template(ofs)
+                        ofs = template.next_offset()
+            except BaseException:
+                # do not leave a partially loaded table behind:
+                # a later lookup must not observe half of the templates.
+                self._templates = None
+                raise
 
     def add_template(self, offset, parent=None):
         """
@@ -418,6 +468,9 @@ class ChunkHeader(Block):
             self._load_templates()
 
         node = TemplateNode(self._buf, self._offset + offset, self, parent or self)
+        if GUARD_STACK:
+            # forensic recovery: the template must not span the chunk boundary.
+            GUARD_STACK[-1].check_span(self._offset + offset, node.length(), "template")
         self._templates[offset] = node
         return node
 

@@ -26,7 +26,21 @@ def main():
 
     parser = argparse.ArgumentParser(description="Dump a binary EVTX file into XML.")
     parser.add_argument("evtx", type=str, help="Path to the Windows EVTX event log file")
+    parser.add_argument(
+        "--recover-jsonl",
+        action="store_true",
+        help="Forensically recover records (including records after corrupt ones and "
+        "records in chunk slack space) and print the recovery report as newline-delimited "
+        "JSON: one object per line with type 'file', 'chunk', 'event', or 'rejected'.",
+    )
     args = parser.parse_args()
+
+    if args.recover_jsonl:
+        with evtx.Evtx(args.evtx) as log:
+            report = log.recover_records()
+            for line in report.to_jsonl_lines():
+                print(line)
+        return
 
     with evtx.Evtx(args.evtx) as log:
         print(e_views.XML_HEADER)

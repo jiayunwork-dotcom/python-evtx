@@ -21,6 +21,7 @@ from __future__ import absolute_import
 
 import struct
 import datetime
+import contextlib
 from functools import partial
 
 
@@ -165,6 +166,151 @@ class OverrunBufferException(ParseException):
 
     def __str__(self):
         return "Tried to parse beyond the end of the file ({})".format(self._value)
+
+
+class CrossChunkReferenceException(ParseException):
+    """
+    Thrown when a BinXML structure references data outside the
+      65536-byte chunk that owns it. Only raised while a ParseGuard
+      is active (forensic recovery); such references cannot be
+      legitimate, so the candidate being parsed is rejected.
+    """
+
+    def __init__(self, value):
+        super(CrossChunkReferenceException, self).__init__(value)
+
+
+class TemplateCycleException(ParseException):
+    """
+    Thrown when template references form a cycle (corruption can make
+      template A reference template B which references A again). Only
+      raised while a ParseGuard is active (forensic recovery), so the
+      scan can reject the candidate instead of recursing forever.
+    """
+
+    def __init__(self, value):
+        super(TemplateCycleException, self).__init__(value)
+
+
+class NodeBudgetExceededException(ParseException):
+    """
+    Thrown when a single candidate parse creates an unreasonable number
+      of BinXML nodes, which indicates corruption. Only raised while a
+      ParseGuard is active (forensic recovery).
+    """
+
+    def __init__(self, value):
+        super(NodeBudgetExceededException, self).__init__(value)
+
+
+class ParseGuard(object):
+    """
+    Bounds and cycle checks applied while parsing one recovery candidate.
+
+    A guard is only consulted while it is installed via the
+      `parsing_guard` context manager (the forensic recovery path does
+      this per candidate). When no guard is installed, parsing behaves
+      exactly as it always has.
+
+    The guard enforces, for the candidate currently being parsed:
+      - every BinXML node lives inside the 65536-byte chunk that owns
+        the candidate (shared names/templates may reference elsewhere
+        in the same chunk, never another chunk),
+      - shared name/template structures do not span the chunk boundary,
+      - template references do not form a cycle,
+      - a bound on the number of nodes parsed, so corrupt data cannot
+        send the scanner into effectively unbounded work.
+    """
+
+    def __init__(self, chunk_offset, chunk_size=0x10000, node_budget=100000):
+        """
+        @type chunk_offset: int
+        @param chunk_offset: absolute file offset of the owning chunk.
+        @type chunk_size: int
+        @param chunk_size: size of an EVTX chunk (0x10000).
+        @type node_budget: int
+        @param node_budget: maximum number of BinXML nodes that may be
+          created while this guard is active.
+        """
+        self._chunk_offset = chunk_offset
+        self._chunk_end = chunk_offset + chunk_size
+        self._node_budget = node_budget
+        self._template_stack = []
+
+    def enter_node(self, node):
+        """
+        Called from BXmlNode.__init__ while this guard is active.
+        Accounts for the node and verifies it starts inside the owning chunk.
+        """
+        if self._node_budget <= 0:
+            raise NodeBudgetExceededException("node budget exhausted while parsing candidate record")
+        self._node_budget -= 1
+        offset = node._offset
+        if not (self._chunk_offset <= offset < self._chunk_end):
+            raise CrossChunkReferenceException(
+                "{} at {:#x} is outside its owning chunk [{:#x}, {:#x})".format(
+                    type(node).__name__, offset, self._chunk_offset, self._chunk_end
+                )
+            )
+
+    def check_span(self, offset, length, what):
+        """
+        Verify that a structure of `length` bytes at absolute file offset
+          `offset` lies completely inside the owning chunk.
+        """
+        end = offset + length
+        if not (self._chunk_offset <= offset and end <= self._chunk_end):
+            raise CrossChunkReferenceException(
+                "{} at {:#x} (length {:#x}) spans outside its owning chunk (ends {:#x}, chunk ends {:#x})".format(
+                    what, offset, length, end, self._chunk_end
+                )
+            )
+
+    @contextlib.contextmanager
+    def resolving_template(self, template_offset):
+        """
+        Mark the given chunk-relative template offset as being resolved;
+          re-entering the same offset means the templates reference each
+          other in a cycle.
+        """
+        if template_offset in self._template_stack:
+            raise TemplateCycleException(
+                "template reference cycle involving chunk-relative offset {:#x}".format(template_offset)
+            )
+        self._template_stack.append(template_offset)
+        try:
+            yield
+        finally:
+            self._template_stack.pop()
+
+
+GUARD_STACK = []
+"""
+The stack of currently active ParseGuards (innermost last).
+Empty during normal parsing, so the guard checks stay inert and the
+  classic parsing path keeps its exact behavior.
+"""
+
+
+@contextlib.contextmanager
+def parsing_guard(guard):
+    """
+    Install the given ParseGuard for the duration of the with-block.
+    """
+    GUARD_STACK.append(guard)
+    try:
+        yield guard
+    finally:
+        GUARD_STACK.pop()
+
+
+def active_guard():
+    """
+    @return The innermost active ParseGuard, or None.
+    """
+    if GUARD_STACK:
+        return GUARD_STACK[-1]
+    return None
 
 
 class Block(object):

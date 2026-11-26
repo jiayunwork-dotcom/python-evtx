@@ -23,7 +23,7 @@ import itertools
 
 import hexdump
 
-from .BinaryParser import Block, ParseException, memoize
+from .BinaryParser import GUARD_STACK, Block, ParseException, memoize
 
 
 class SYSTEM_TOKENS:
@@ -109,6 +109,10 @@ class BXmlNode(Block):
         super(BXmlNode, self).__init__(buf, offset)
         self._chunk = chunk
         self._parent = parent
+        if GUARD_STACK:
+            # forensic recovery is parsing a candidate record:
+            # account for this node and ensure it stays inside its chunk.
+            GUARD_STACK[-1].enter_node(self)
 
     def __repr__(self):
         return "BXmlNode(buf={!r}, offset={!r}, chunk={!r}, parent={!r})".format(
@@ -820,7 +824,13 @@ class TemplateInstanceNode(BXmlNode):
 
     @memoize
     def find_end_of_stream(self):
-        return self.template().find_end_of_stream()
+        template = self.template()
+        if GUARD_STACK:
+            # forensic recovery is parsing a candidate record:
+            # follow the template reference with cycle detection.
+            with GUARD_STACK[-1].resolving_template(self.template_offset()):
+                return template.find_end_of_stream()
+        return template.find_end_of_stream()
 
 
 class NormalSubstitutionNode(BXmlNode):

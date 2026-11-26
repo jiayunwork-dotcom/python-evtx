@@ -41,6 +41,19 @@ Note the length of the `evtx_dump.py` script: its only 20 lines.  Now, review th
 
 Working with python-evtx is really easy!
 
+Forensic recovery
+-----------------
+When a log file is damaged, `log.records()` stops a chunk at the first inconsistent record and never looks into chunk slack space. `log.recover_records()` instead scans every locatable chunk for record signatures and fully validates each candidate, recovering intact records that follow corrupt ones as well as complete records in chunk slack:
+
+    with evtx.Evtx("corrupt.evtx") as log:
+        report = log.recover_records()
+        for event in report:
+            print(event.offset, event.record_num, event.xml)
+        for rejected in report.rejected:
+            print(rejected.offset, rejected.reason)
+
+The same report is available on the command line as newline-delimited JSON via `evtx_dump --recover-jsonl`. See [docs/forensic_recovery.md](docs/forensic_recovery.md) for the supported corruption types, the validation rules, and the report format.
+
 
 Installation
 ------------
