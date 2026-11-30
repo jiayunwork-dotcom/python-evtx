@@ -93,6 +93,10 @@ class RecoveredRecord(object):
         self._length = record.length()
         self._record_num = record.record_num()
         self._timestamp = record.timestamp()
+        # capture the raw header ticks eagerly as an int: it is a plain
+        # scalar read from the record's own bytes, so it stays readable
+        # after the Evtx context (and the mmap) is closed.
+        self._timestamp_ticks = record.timestamp_ticks()
 
     @property
     def offset(self):
@@ -111,6 +115,11 @@ class RecoveredRecord(object):
     def timestamp(self):
         return self._timestamp
 
+    @property
+    def timestamp_ticks(self):
+        """raw record-header FILETIME, in 100-nanosecond ticks."""
+        return self._timestamp_ticks
+
     def to_dict(self):
         return {
             "type": "event",
@@ -118,6 +127,7 @@ class RecoveredRecord(object):
             "length": self.length,
             "record_num": self.record_num,
             "timestamp": self.timestamp.isoformat(" ") if self.timestamp is not None else None,
+            "timestamp_ticks": str(self.timestamp_ticks),
             "region": self.region,
             "chunk_offset": self.chunk.offset,
             "chunk_header_checksum_ok": self.chunk.header_checksum_ok,
@@ -257,7 +267,7 @@ def _describe_failure(exc):
     return "{}: {}".format(type(exc).__name__, exc)
 
 
-def _try_candidate(buf, chunk, offset, scan_end, node_budget):
+def _try_candidate(buf, chunk, offset, scan_end, node_budget, exact_filetime=False):
     """
     Validate one record-signature sighting.
 
@@ -307,7 +317,10 @@ def _try_candidate(buf, chunk, offset, scan_end, node_budget):
                     root_length, payload_length - root_length, payload_length
                 )
             else:
-                xml = e_views.render_root_node(root)
+                # in exact mode an out-of-range body FILETIME raises
+                # ValueError, which rejects only this candidate; the
+                # scan continues with the next one.
+                xml = e_views.render_root_node(root, exact_filetime=exact_filetime)
     except Exception as exc:  # noqa: BLE001 - any parse failure rejects only this candidate
         failure = _describe_failure(exc)
 
@@ -318,7 +331,7 @@ def _try_candidate(buf, chunk, offset, scan_end, node_budget):
     return record, xml
 
 
-def _recover_chunk(buf, chunk_offset, index, node_budget):
+def _recover_chunk(buf, chunk_offset, index, node_budget, exact_filetime=False):
     """
     Scan one chunk slot for recoverable records.
     """
@@ -360,7 +373,9 @@ def _recover_chunk(buf, chunk_offset, index, node_budget):
         if i < 0:
             break
         candidate_offset = scan_start + i
-        record, xml_or_reason = _try_candidate(buf, chunk, candidate_offset, chunk_end, node_budget)
+        record, xml_or_reason = _try_candidate(
+            buf, chunk, candidate_offset, chunk_end, node_budget, exact_filetime=exact_filetime
+        )
         if record is not None:
             region = REGION_RECORDS if candidate_offset < boundary else REGION_TAIL
             info.records.append(RecoveredRecord(record, xml_or_reason, region, info))
@@ -375,7 +390,7 @@ def _recover_chunk(buf, chunk_offset, index, node_budget):
     return info
 
 
-def recover_records(buf, file_header, node_budget=100000):
+def recover_records(buf, file_header, node_budget=100000, exact_filetime=False):
     """
     Forensically recover records from an EVTX file.
 
@@ -385,6 +400,12 @@ def recover_records(buf, file_header, node_budget=100000):
     @param file_header: the parsed file header.
     @type node_budget: int
     @param node_budget: maximum number of BinXML nodes parsed per candidate.
+    @type exact_filetime: bool
+    @param exact_filetime: when True, render each recovered record's XML
+      with full-precision FILETIME values; a body FILETIME outside the
+      four-digit year range fails that candidate (reported as a rejected
+      candidate) without stopping the rest of the scan.
+
     @rtype RecoveryReport
     @return The recovery report (iterable over RecoveredRecord).
 
@@ -403,7 +424,7 @@ def recover_records(buf, file_header, node_budget=100000):
     chunk_offset = file_header._offset + file_header.header_chunk_size()
     index = 0
     while chunk_offset + CHUNK_HEADER_SIZE <= len(buf):
-        info = _recover_chunk(buf, chunk_offset, index, node_budget)
+        info = _recover_chunk(buf, chunk_offset, index, node_budget, exact_filetime=exact_filetime)
         report.chunks.append(info)
         chunk_offset += CHUNK_SIZE
         index += 1

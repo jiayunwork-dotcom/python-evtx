@@ -18,11 +18,30 @@
 from __future__ import absolute_import
 
 import re
+import contextlib
 import xml.sax.saxutils
 
 import Evtx.Nodes as e_nodes
 
 XML_HEADER = '<?xml version="1.1" encoding="utf-8" standalone="yes" ?>\n'
+
+
+@contextlib.contextmanager
+def exact_filetime_rendering(enabled):
+    """
+    Scope FILETIME rendering precision for the duration of the block.
+
+    When enabled, FILETIME variant nodes (inline values, template
+      substitutions, and FILETIME values inside nested BXml bodies alike)
+      render as YYYY-MM-DDTHH:MM:SS.fffffffZ at full 100-nanosecond
+      precision. The token is ContextVar-based, so interleaved renders of
+      the same record in exact and default modes cannot affect one another.
+    """
+    token = e_nodes.exact_filetime_mode.set(bool(enabled))
+    try:
+        yield
+    finally:
+        e_nodes.exact_filetime_mode.reset(token)
 
 
 class UnexpectedElementException(Exception):
@@ -175,7 +194,7 @@ def render_root_node_with_subs(root_node, subs):
     return "".join(acc)
 
 
-def render_root_node(root_node):
+def render_root_node(root_node, exact_filetime=False):
     subs = []
     for sub in root_node.substitutions():
         if isinstance(sub, str):
@@ -186,23 +205,27 @@ def render_root_node(root_node):
 
         subs.append(sub)
 
-    return render_root_node_with_subs(root_node, subs)
+    with exact_filetime_rendering(exact_filetime):
+        return render_root_node_with_subs(root_node, subs)
 
 
-def evtx_record_xml_view(record, cache=None):
+def evtx_record_xml_view(record, cache=None, exact_filetime=False):
     """
     render the given record into an XML document.
 
     Args:
       record (Evtx.Record): the record to render.
+      exact_filetime (bool): when True, render every FILETIME in the
+        record body at full 100-nanosecond precision as
+        YYYY-MM-DDTHH:MM:SS.fffffffZ.
 
     Returns:
       str: the rendered XML document.
     """
-    return render_root_node(record.root())
+    return render_root_node(record.root(), exact_filetime=exact_filetime)
 
 
-def evtx_chunk_xml_view(chunk):
+def evtx_chunk_xml_view(chunk, exact_filetime=False):
     """
     Generate XML representations of the records in an EVTX chunk.
 
@@ -211,16 +234,18 @@ def evtx_chunk_xml_view(chunk):
 
     Args:
       chunk (Evtx.Chunk): the chunk to render.
+      exact_filetime (bool): when True, render FILETIME values at full
+        100-nanosecond precision.
 
     Yields:
       tuple[str, Evtx.Record]: the rendered XML document and the raw record.
     """
     for record in chunk.records():
-        record_str = evtx_record_xml_view(record)
+        record_str = evtx_record_xml_view(record, exact_filetime=exact_filetime)
         yield record_str, record
 
 
-def evtx_file_xml_view(file_header):
+def evtx_file_xml_view(file_header, exact_filetime=False):
     """
     Generate XML representations of the records in an EVTX file.
 
@@ -229,13 +254,15 @@ def evtx_file_xml_view(file_header):
 
     Args:
       chunk (Evtx.FileHeader): the file header to render.
+      exact_filetime (bool): when True, render FILETIME values at full
+        100-nanosecond precision.
 
     Yields:
       tuple[str, Evtx.Record]: the rendered XML document and the raw record.
     """
     for chunk in file_header.chunks():
         for record in chunk.records():
-            record_str = evtx_record_xml_view(record)
+            record_str = evtx_record_xml_view(record, exact_filetime=exact_filetime)
             yield record_str, record
 
 

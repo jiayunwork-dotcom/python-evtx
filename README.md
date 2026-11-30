@@ -54,6 +54,30 @@ When a log file is damaged, `log.records()` stops a chunk at the first inconsist
 
 The same report is available on the command line as newline-delimited JSON via `evtx_dump --recover-jsonl`. See [docs/forensic_recovery.md](docs/forensic_recovery.md) for the supported corruption types, the validation rules, and the report format.
 
+Full-precision FILETIME values
+-------------------------------
+EVTX FILETIME values count 100-nanosecond intervals since 1601-01-01 UTC, so they carry up to seven fractional digits. The default rendering converts through a float-based `datetime` and rounds the last digit away; exact mode keeps every digit and renders FILETIME values as `YYYY-MM-DDTHH:MM:SS.fffffffZ` using integer arithmetic:
+
+    with evtx.Evtx("Security.evtx") as log:
+        for record in log.records():
+            print(record.timestamp_ticks())          # raw unsigned header ticks
+            print(record.xml(exact_filetime=True))   # full-precision body FILETIME values
+
+`record.timestamp_ticks()` reads the record header's own bytes; `record.xml(exact_filetime=True)` renders the body's own FILETIME values (inline values, template substitutions, and nested BXml bodies alike). A zero tick count renders as the epoch `1601-01-01T00:00:00.0000000Z`; ticks outside the four-digit year range raise `ValueError`. Exact and default renders of the same record never interfere with one another, even across threads.
+
+The same flag works for forensic recovery — `log.recover_records(exact_filetime=True)` yields exact XML, and each recovered event exposes an integer `timestamp_ticks` that stays readable after the file is closed and a same-named decimal-string field in `to_dict()`. A body FILETIME outside the representable range fails that candidate (reported as a parse failure) without stopping the rest of the scan:
+
+    evtx_dump Security.evtx --exact-filetime
+    evtx_dump Security.evtx --recover-jsonl --exact-filetime
+
+To query events back at the original precision, use `evtx_scripts.evtx_dates.matching_records(FILE, start, end, exact_filetime=True)`, which compares the `System/TimeCreated` `SystemTime` on raw ticks: the start is inclusive, the end is exclusive, and events one tick apart are distinguished. Boundaries are `YYYY-MM-DDTHH:MM:SS.fffffffZ` UTC strings; malformed boundaries or an end not later than the start raise `ValueError` (the CLI exits with status 2):
+
+    python -m evtx_scripts.evtx_dates Security.evtx \
+        2012-03-14T04:17:43.3545627Z -e 2012-03-14T04:17:43.3545628Z \
+        --exact-filetime
+
+See [docs/exact_filetime.md](docs/exact_filetime.md) for the full contract. Without `--exact-filetime`/`exact_filetime=True`, all outputs keep their original behavior.
+
 
 Installation
 ------------

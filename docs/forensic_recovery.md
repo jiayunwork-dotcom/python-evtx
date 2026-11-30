@@ -109,10 +109,30 @@ Each event carries: absolute file `offset`, `length`, `record_num`,
 usable after the `with` block; `event.record` is the classic lazy
 `Record` view over the mapped file for going back to the raw bytes.
 
+Each event also carries `timestamp_ticks`: the raw record-header
+FILETIME as an unsigned integer (100-nanosecond ticks since
+1601-01-01 UTC), captured eagerly so it stays readable after the `with`
+block closes the memory map. `to_dict()` (and the JSONL output) renders
+the same value as the decimal-string field `timestamp_ticks`, which
+never loses precision.
+
 `--recover-jsonl` prints the same report, one JSON object per line:
 a `"file"` line, then per chunk a `"chunk"` line, its `"event"` lines,
 and its `"rejected"` lines. Library and CLI are guaranteed to agree
 because the CLI simply serializes `log.recover_records()`.
+
+### Exact FILETIME mode
+
+`recover_records(exact_filetime=True)` (CLI: `--recover-jsonl
+--exact-filetime`) renders each recovered event's XML with
+full-precision FILETIME values (`YYYY-MM-DDTHH:MM:SS.fffffffZ`),
+identical to `Record.xml(exact_filetime=True)` on the same bytes; see
+[exact_filetime.md](exact_filetime.md). In this mode a body FILETIME
+outside the four-digit year range fails the candidate it belongs to —
+the event is reported as a rejected candidate with the `ValueError`
+reason — and the scan continues with every later record. Default
+recovery never rejects on FILETIME range, because the classic renderer
+clamps unrepresentable values instead of raising.
 
 ## Design notes
 

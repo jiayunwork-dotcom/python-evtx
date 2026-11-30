@@ -114,6 +114,50 @@ def parse_filetime(qword):
         return datetime.datetime.min
 
 
+# Windows FILETIME epoch: 1601-01-01 00:00:00 UTC.
+FILETIME_EPOCH = datetime.datetime(1601, 1, 1, tzinfo=datetime.timezone.utc)
+
+# ticks beyond this value resolve to a year outside the four-digit range
+# (the first tick of year 10000, measured from the FILETIME epoch).
+# datetime cannot represent year 10000, so the boundary is derived from
+# the largest representable instant instead: the whole range above
+# 9999-12-31T23:59:59.9999999 is out of range.
+FILETIME_MAX_TICKS = (
+    (datetime.datetime.max.replace(tzinfo=datetime.timezone.utc) - FILETIME_EPOCH) // datetime.timedelta(microseconds=1)
+) * 10 + 10
+
+
+def filetime_ticks_to_string(ticks):
+    """
+    Render a raw Windows FILETIME (unsigned 100-nanosecond ticks since
+      1601-01-01 UTC) at full precision as
+      `YYYY-MM-DDTHH:MM:SS.fffffffZ` (seven fractional digits, one per
+      100-nanosecond tick).
+
+    The conversion uses integer arithmetic only, so no tick is lost to
+      floating-point rounding: the classic `parse_filetime` path renders
+      microseconds through a float and can round the seventh digit.
+
+    A zero tick count is the FILETIME epoch itself,
+      `1601-01-01T00:00:00.0000000Z`.
+
+    Args:
+      ticks (int): the unsigned FILETIME tick count.
+
+    Returns:
+      str: the timestamp at full 100-nanosecond precision.
+
+    Raises:
+      ValueError: if the ticks resolve to a year outside the four-digit
+        range (before 0001 or after 9999).
+    """
+    if ticks < 0 or ticks >= FILETIME_MAX_TICKS:
+        raise ValueError("FILETIME tick count {!r} is outside the four-digit year range".format(ticks))
+    seconds, fraction = divmod(ticks, 10_000_000)
+    when = FILETIME_EPOCH + datetime.timedelta(seconds=seconds)
+    return "{}.{:07d}Z".format(when.strftime("%Y-%m-%dT%H:%M:%S"), fraction)
+
+
 class BinaryParserException(Exception):
     """
     Base Exception class for binary parsing.

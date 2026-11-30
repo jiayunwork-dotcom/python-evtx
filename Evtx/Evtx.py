@@ -129,7 +129,7 @@ class Evtx(object):
         return self._fh
 
     @ensure_contexted
-    def recover_records(self):
+    def recover_records(self, exact_filetime=False):
         """
         Forensically recover records from this EVTX file.
 
@@ -142,6 +142,15 @@ class Evtx(object):
           the standard XML view.
         Candidates that fail validation are reported, not yielded.
 
+        @type exact_filetime: bool
+        @param exact_filetime: when True, the XML captured for each
+          recovered record renders FILETIME values at full 100-nanosecond
+          precision (YYYY-MM-DDTHH:MM:SS.fffffffZ), identical to
+          `Record.xml(exact_filetime=True)` for the same bytes. A body
+          FILETIME outside the four-digit year range then fails the
+          candidate and is reported as a parse failure; recovery still
+          continues with later records.
+
         @rtype RecoveryReport
         @return A RecoveryReport whose iteration yields RecoveredRecord
           objects; rejected candidates and per-chunk diagnostics are
@@ -149,7 +158,7 @@ class Evtx(object):
         """
         from .Recovery import recover_records
 
-        return recover_records(self._buf, self._fh)
+        return recover_records(self._buf, self._fh, exact_filetime=exact_filetime)
 
 
 class FileHeader(Block):
@@ -540,15 +549,40 @@ class Record(Block):
         """
         return self._buf[self.offset() : self.offset() + self.size()]
 
-    def xml(self):
+    def timestamp_ticks(self):
+        """
+        Return the raw unsigned FILETIME from the record header as an
+          integer: the number of 100-nanosecond intervals since
+          1601-01-01 UTC.
+
+        The value is read straight from the header's own eight bytes, so
+          it is independent of how the record body is rendered and keeps
+          its full precision (unlike `timestamp()`, which converts
+          through a float-based datetime).
+
+        @rtype int
+        @return The record header FILETIME in 100-nanosecond ticks.
+        """
+        return self.unpack_qword(self._off_timestamp)
+
+    def xml(self, exact_filetime=False):
         """
         render the record into XML.
         does not include the xml declaration header.
 
+        Args:
+          exact_filetime (bool): when True, render every FILETIME in the
+            record body (inline values, template substitutions, and
+            nested BXml bodies) at full 100-nanosecond precision as
+            YYYY-MM-DDTHH:MM:SS.fffffffZ. Values outside the four-digit
+            year range raise ValueError; every other variant type renders
+            exactly as before. The record header timestamp is untouched;
+            use `timestamp_ticks()` for its raw value.
+
         Returns:
           str: the rendered xml document.
         """
-        return e_views.evtx_record_xml_view(self)
+        return e_views.evtx_record_xml_view(self, exact_filetime=exact_filetime)
 
     def lxml(self):
         """

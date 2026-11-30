@@ -20,10 +20,18 @@ from __future__ import absolute_import
 import re
 import base64
 import itertools
+import contextvars
 
 import hexdump
 
-from .BinaryParser import GUARD_STACK, Block, ParseException, memoize
+from .BinaryParser import GUARD_STACK, Block, ParseException, memoize, filetime_ticks_to_string
+
+# Whether FILETIME variant nodes render at full 100-nanosecond precision
+# (YYYY-MM-DDTHH:MM:SS.fffffffZ) instead of the classic datetime string.
+# Scoped with a ContextVar so that interleaved renders of the same record
+# in exact and default modes never influence one another, including across
+# nested BXml bodies and template substitutions.
+exact_filetime_mode = contextvars.ContextVar("exact_filetime_mode", default=False)
 
 
 class SYSTEM_TOKENS:
@@ -1421,7 +1429,17 @@ class FiletimeTypeNode(VariantTypeNode):
         super(FiletimeTypeNode, self).__init__(buf, offset, chunk, parent, length=length)
         self.declare_field("filetime", "filetime", 0x0)
 
+    def ticks(self):
+        """
+        @return int: the raw unsigned FILETIME tick count (100-nanosecond
+          intervals since 1601-01-01 UTC) read directly from the node's
+          own bytes, without any datetime conversion or rounding.
+        """
+        return self.unpack_qword(0x0)
+
     def string(self):
+        if exact_filetime_mode.get():
+            return filetime_ticks_to_string(self.ticks())
         return self.filetime().isoformat(" ")
 
     def tag_length(self):

@@ -27,6 +27,14 @@ def main():
     parser = argparse.ArgumentParser(description="Dump a binary EVTX file into XML.")
     parser.add_argument("evtx", type=str, help="Path to the Windows EVTX event log file")
     parser.add_argument(
+        "--exact-filetime",
+        action="store_true",
+        help="Render FILETIME values at full 100-nanosecond precision as "
+        "YYYY-MM-DDTHH:MM:SS.fffffffZ instead of the default datetime string. "
+        "Applies to the XML output and, together with --recover-jsonl, to the "
+        "'xml' field of the recovery report.",
+    )
+    parser.add_argument(
         "--recover-jsonl",
         action="store_true",
         help="Forensically recover records (including records after corrupt ones and "
@@ -37,7 +45,7 @@ def main():
 
     if args.recover_jsonl:
         with evtx.Evtx(args.evtx) as log:
-            report = log.recover_records()
+            report = log.recover_records(exact_filetime=args.exact_filetime)
             for line in report.to_jsonl_lines():
                 print(line)
         return
@@ -46,7 +54,7 @@ def main():
         print(e_views.XML_HEADER)
         print("<Events>")
         for record in log.records():
-            print(record.xml())
+            print(record.xml(exact_filetime=args.exact_filetime))
         print("</Events>")
 
 
